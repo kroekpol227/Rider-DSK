@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NCD Rider Pro</title>
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+
+<style>
+* { box-sizing: border-box; }
+
+body{
+  margin:0;
+  font-family: system-ui, sans-serif;
+  background:#f3f5f7;
+}
+
+.header{
+  background: linear-gradient(135deg,#2563eb,#1e40af);
+  color:white;
+  padding:18px;
+  text-align:center;
+  font-size:20px;
+  font-weight:600;
+}
+
+.container{
+  max-width:900px;
+  margin:auto;
+  padding:12px;
+}
+
+.card{
+  background:white;
+  border-radius:14px;
+  padding:14px;
+  margin:12px 0;
+  box-shadow:0 6px 18px rgba(0,0,0,0.06);
+}
+
+input{
+  width:100%;
+  padding:12px;
+  margin:6px 0;
+  border:1px solid #e5e7eb;
+  border-radius:10px;
+}
+
+button{
+  width:100%;
+  padding:12px;
+  margin:6px 0;
+  border:none;
+  border-radius:10px;
+  font-weight:600;
+  cursor:pointer;
+}
+
+.primary{ background:#2563eb; color:white; }
+.nav{ background:#f59e0b; color:white; }
+.danger{ background:#ef4444; color:white; }
+
+#map{
+  height:320px;
+  border-radius:14px;
+}
+
+.list{
+  display:grid;
+  grid-template-columns:1fr;
+  gap:12px;
+}
+
+@media(min-width:650px){
+  .list{grid-template-columns:1fr 1fr;}
+}
+
+.patient{
+  padding:12px;
+  border-radius:14px;
+  background:#fff;
+  border:1px solid #eee;
+}
+
+.small{ font-size:12px; color:#6b7280; }
+
+.actions{
+  display:flex;
+  gap:8px;
+}
+
+.actions button{
+  flex:1;
+}
+</style>
+</head>
+
+<body>
+
+<div class="header">📦 NCD Rider Pro (Realtime)</div>
+
+<div class="container">
+
+  <div class="card">
+    <input id="name" placeholder="ชื่อผู้ป่วย">
+
+    <button class="primary" onclick="getGPS()">📍 ใช้ตำแหน่งปัจจุบัน</button>
+
+    <div class="small" id="info">ยังไม่ได้เลือกพิกัด</div>
+
+    <div id="map"></div>
+
+    <button class="primary" onclick="savePatient()">💾 บันทึกผู้ป่วย</button>
+  </div>
+
+  <div class="card">
+    <input id="search" placeholder="🔎 ค้นหา..." oninput="render()">
+  </div>
+
+  <div id="list" class="list"></div>
+
+</div>
+
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+<script type="module">
+/* ================= FIREBASE ================= */
+import { initializeApp } from "https://www.gstatic.com/firebasejs/12.14.0/firebase-app.js";
+import {
+  getFirestore,
+  collection,
+  addDoc,
+  deleteDoc,
+  doc,
+  onSnapshot
+} from "https://www.gstatic.com/firebasejs/12.14.0/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyC6V2sLBgzxD3iS3kAL5Kq-99668KwHWKk",
+  authDomain: "ncd-rider.firebaseapp.com",
+  projectId: "ncd-rider",
+  storageBucket: "ncd-rider.firebasestorage.app",
+  messagingSenderId: "245266380394",
+  appId: "1:245266380394:web:1fade55df3db8691e57c13"
+};
+
+const app = initializeApp(firebaseConfig);
+const db = getFirestore(app);
+const col = collection(db, "patients");
+
+/* ================= STATE ================= */
+let patients = [];
+let lat = null;
+let lng = null;
+
+/* ================= REALTIME (แก้ค้างหลัก) ================= */
+onSnapshot(col, (snap) => {
+  patients = snap.docs.map(d => ({
+    id: d.id,
+    ...d.data()
+  }));
+
+  render();
+});
+
+/* ================= MAP ================= */
+let map, marker;
+
+function initMap(la, ln){
+  if(!map){
+    map = L.map('map').setView([la, ln], 16);
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19
+    }).addTo(map);
+
+    marker = L.marker([la, ln], { draggable: true }).addTo(map);
+
+    map.on('click', e => {
+      lat = e.latlng.lat;
+      lng = e.latlng.lng;
+      marker.setLatLng([lat, lng]);
+      updateText();
+    });
+
+    marker.on('dragend', () => {
+      const p = marker.getLatLng();
+      lat = p.lat;
+      lng = p.lng;
+      updateText();
+    });
+
+  } else {
+    map.setView([la, ln], 16);
+    marker.setLatLng([la, ln]);
+  }
+
+  lat = la;
+  lng = ln;
+  updateText();
+}
+
+window.getGPS = function(){
+  navigator.geolocation.getCurrentPosition(pos=>{
+    initMap(pos.coords.latitude, pos.coords.longitude);
+  },()=>{
+    alert("❌ เปิด Location ก่อน");
+  });
+};
+
+function updateText(){
+  document.getElementById("info").innerText =
+  `📍 ${lat.toFixed(6)}, ${lng.toFixed(6)}`;
+}
+
+/* ================= SAVE ================= */
+window.savePatient = async function(){
+  const name = document.getElementById("name").value;
+
+  if(!name) return alert("กรอกชื่อก่อน");
+  if(!lat || !lng) return alert("ยังไม่ได้เลือกพิกัด");
+
+  await addDoc(col, {
+    name,
+    lat,
+    lng,
+    createdAt: Date.now()
+  });
+
+  document.getElementById("name").value = "";
+};
+
+/* ================= DELETE ================= */
+window.remove = async function(id){
+  await deleteDoc(doc(db, "patients", id));
+};
+
+/* ================= NAV ================= */
+window.navigate = function(lat, lng){
+  window.open(`https://www.google.com/maps?q=${lat},${lng}`);
+};
+
+/* ================= RENDER (optimized) ================= */
+window.render = function(){
+  const list = document.getElementById("list");
+  const kw = document.getElementById("search").value.toLowerCase();
+
+  let html = "";
+
+  for(const p of patients){
+    if(!p.name.toLowerCase().includes(kw)) continue;
+
+    html += `
+      <div class="patient">
+        <b>${p.name}</b>
+        <div class="small">📍 ${p.lat.toFixed(6)}, ${p.lng.toFixed(6)}</div>
+
+        <div class="actions">
+          <button class="nav" onclick="navigate(${p.lat},${p.lng})">นำทาง</button>
+          <button class="danger" onclick="remove('${p.id}')">ลบ</button>
+        </div>
+      </div>
+    `;
+  }
+
+  list.innerHTML = html;
+};
+
+</script>
+
+</body>
+</html>
